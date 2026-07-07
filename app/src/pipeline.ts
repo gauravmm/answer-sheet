@@ -203,25 +203,48 @@ function boxPairs(lines: number[], profile: number[]): Pair[] {
   return candidates.sort((a, b) => b.size - a.size)[0]?.pairs ?? [];
 }
 
-// keep the longest evenly-pitched run of row pairs — header field boxes are box-
-// height too but sit at a different pitch, so they fall off the chain
+// keep the longest evenly-pitched run of row pairs — header field boxes are box-height
+// too but sit at a different pitch, so they fall off the chain. A single missing pair
+// (edge lost to noise/shading transitions) shows up as a double-pitch gap: bridge it
+// and interpolate the hole afterwards — the grid is uniform, so its position is exact.
 function uniformChain(pairs: Pair[]): Pair[] {
   const ctr = pairs.map(([a, b]) => (a + b) / 2);
+  const stepOk = (g: number, gap0: number) =>
+    Math.abs(g - gap0) < gap0 * 0.25 || Math.abs(g - 2 * gap0) < gap0 * 0.25;
   let best = [0, 0];
+  let bestGap = 0;
   for (let i = 0; i + 1 < pairs.length; i++) {
     const gap0 = ctr[i + 1] - ctr[i];
     let j = i + 1;
-    while (j + 1 < pairs.length && Math.abs(ctr[j + 1] - ctr[j] - gap0) < gap0 * 0.25) j++;
-    if (j - i > best[1] - best[0]) best = [i, j];
+    while (j + 1 < pairs.length && stepOk(ctr[j + 1] - ctr[j], gap0)) j++;
+    if (j - i > best[1] - best[0]) {
+      best = [i, j];
+      bestGap = gap0;
+    }
   }
-  return pairs.slice(best[0], best[1] + 1);
+  const chain = pairs.slice(best[0], best[1] + 1);
+  const out = [chain[0]];
+  for (let k = 1; k < chain.length; k++) {
+    const prev = out[out.length - 1];
+    const gap = (chain[k][0] + chain[k][1]) / 2 - (prev[0] + prev[1]) / 2;
+    if (Math.abs(gap - 2 * bestGap) < bestGap * 0.25)
+      out.push([Math.round(prev[0] + bestGap), Math.round(prev[1] + bestGap)]);
+    out.push(chain[k]);
+  }
+  return out;
 }
 
+// gradient-energy profiles: box borders are sharp light↔dark transitions; flat
+// background shading (checkerboard bands) and illumination gradients contribute nothing
 function rowProfileOf(g: Uint8Array, W: number, H: number): number[] {
   const out = new Array<number>(H);
   for (let y = 0; y < H; y++) {
+    if (y < 1 || y + 1 >= H) {
+      out[y] = 0;
+      continue;
+    }
     let s = 0;
-    for (let x = 0; x < W; x++) s += 255 - g[y * W + x];
+    for (let x = 0; x < W; x++) s += Math.abs(g[(y + 1) * W + x] - g[(y - 1) * W + x]);
     out[y] = s / W;
   }
   return out;
@@ -231,8 +254,12 @@ function colProfileOf(g: Uint8Array, W: number, top: number, bot: number): numbe
   const out = new Array<number>(W);
   const span = bot - top;
   for (let x = 0; x < W; x++) {
+    if (x < 1 || x + 1 >= W) {
+      out[x] = 0;
+      continue;
+    }
     let s = 0;
-    for (let y = top; y < bot; y++) s += 255 - g[y * W + x];
+    for (let y = top; y < bot; y++) s += Math.abs(g[y * W + x + 1] - g[y * W + x - 1]);
     out[x] = s / span;
   }
   return out;
