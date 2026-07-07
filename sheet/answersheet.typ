@@ -65,7 +65,8 @@
   columns: (auto,) + (auto,) * options,
   align: center + horizon,
   stroke: 0.4pt + color.transparentize(black, 100%),
-  row-gutter: 0.4em,
+  // spacing lives in the inset (not row-gutter) so block shading is contiguous
+  inset: (x: 5pt, y: 7pt),
   // checkerboard: row-block parity flips per table column. Light enough to stay
   // far above the reader's ink cutoff; boxes are white-filled
   fill: (x, y) => if band > 0 and y > 0 and calc.even(calc.div-euclid(y - 1, band) + t) { luma(235) },
