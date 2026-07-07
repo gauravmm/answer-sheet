@@ -4,11 +4,13 @@
 // Test-fixture inputs (M0 spike): --input marks='{"1":"A","2":"C"}' --input name="Jane Doe"
 #let questions = int(sys.inputs.at("questions", default: "50"))
 #let options = int(sys.inputs.at("options", default: "5"))
+#let band = int(sys.inputs.at("band", default: "3")) // checkerboard block height in rows; 0 = off
 #let marks = json(bytes(sys.inputs.at("marks", default: "{}")))
 #let fill-name = sys.inputs.at("name", default: "")
 #assert(options >= 2 and options <= 5, message: "options must be 2..5")
 
-#let n-cols = 3
+#let rows-per-col = int(sys.inputs.at("rows", default: "18"))
+#let n-cols = calc.ceil(questions / rows-per-col)
 #let letters = ("A", "B", "C", "D", "E").slice(0, options)
 #let box-size = 7mm
 #let corner = square(size: 8mm, fill: black)
@@ -29,27 +31,22 @@
 ))
 
 #align(center, text(size: 14pt, weight: "bold")[Answer Sheet])
-#v(2mm)
 #field([Name], 100%, content: if fill-name != "" {
-  text(size: 13pt, style: "italic", fill-name) // handwriting stand-in for synthetic tests
+  text(size: 13pt, style: "italic", fill-name)
 })
-#v(1mm)
 #grid(
   columns: (1fr, 2fr),
   column-gutter: 6mm,
   field([Date], 100%), field([Assignment], 100%),
 )
-#v(2mm)
 #text(size: 9pt)[
-  Mark *one* box per question with a bold #text(weight: "bold")[✗] or fill it
-  completely. To change an answer, scribble out the old mark and mark another box.
+  Mark *one* box per question with a bold #text(weight: "bold")[✗] or fill it completely. To change an answer, scribble out the old mark first.
 ]
-#v(3mm)
+#v(1mm)
 
-#let rows-per-col = calc.ceil(questions / n-cols)
 // mark spec per question (test fixtures): "A" = X in A, "A*" = shade A fully,
 // "A~B" = scribble out A, X in B, "" / absent = blank
-#let answer-cell(q, letter) = box(width: box-size, height: box-size, stroke: 0.7pt + black, {
+#let answer-cell(q, letter) = box(width: box-size, height: box-size, stroke: 0.7pt + black, fill: white, {
   let m = marks.at(str(q), default: "")
   let jig = calc.rem(q * 7, 5) - 2
   let X = place(center + horizon, dx: jig * 0.15mm, dy: jig * 0.1mm, rotate(jig * 3deg, text(
@@ -64,11 +61,14 @@
     place(center + horizon, rect(width: 5.8mm, height: 5.6mm, fill: black.lighten(8%)))
   } else if m == letter { X }
 })
-#let column-table(from, to) = table(
+#let column-table(t, from, to) = table(
   columns: (auto,) + (auto,) * options,
   align: center + horizon,
-  stroke: 0.4pt + none,
+  stroke: 0.4pt + color.transparentize(black, 100%),
   row-gutter: 0.4em,
+  // checkerboard: row-block parity flips per table column. Light enough to stay
+  // far above the reader's ink cutoff; boxes are white-filled
+  fill: (x, y) => if band > 0 and y > 0 and calc.even(calc.div-euclid(y - 1, band) + t) { luma(235) },
   table.header([*\#*], ..letters.map(l => [*#l*])),
   ..range(from, to + 1).map(q => ([*#q*],) + letters.map(l => answer-cell(q, l))).flatten()
 )
@@ -80,6 +80,6 @@
   ..range(n-cols).map(c => {
     let from = c * rows-per-col + 1
     let to = calc.min((c + 1) * rows-per-col, questions)
-    if from <= to { column-table(from, to) } else { none }
+    if from <= to { column-table(c, from, to) } else { none }
   })
 )
