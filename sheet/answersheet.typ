@@ -1,9 +1,9 @@
 // Parametric multiple-choice answer sheet. Compile:
-//   typst compile answersheet.typ                          # 48 Q, 4 options
-//   typst compile --input questions=60 --input options=5 answersheet.typ
+//   typst compile answersheet.typ                          # 50 Q, 5 options
+//   typst compile --input questions=60 --input options=4 answersheet.typ
 // Test-fixture inputs (M0 spike): --input marks='{"1":"A","2":"C"}' --input name="Jane Doe"
-#let questions = int(sys.inputs.at("questions", default: "48"))
-#let options = int(sys.inputs.at("options", default: "4"))
+#let questions = int(sys.inputs.at("questions", default: "50"))
+#let options = int(sys.inputs.at("options", default: "5"))
 #let marks = json(bytes(sys.inputs.at("marks", default: "{}")))
 #let fill-name = sys.inputs.at("name", default: "")
 #assert(options >= 2 and options <= 5, message: "options must be 2..5")
@@ -22,28 +22,28 @@
 })
 #set text(font: "DejaVu Sans", size: 10pt)
 
-#let field(label, width, content: none) = box(width: width, inset: (y: 2pt), {
-  text(size: 8pt, label)
-  h(4pt)
-  box(width: 1fr, height: 8mm, stroke: 0.5pt + black, baseline: 6mm,
-    align(horizon + center, content))
-})
+#let field(label, width, content: none) = box(width: width, inset: (y: 2pt), stack(
+  spacing: 2pt,
+  text(size: 8pt, weight: "bold", label),
+  box(width: 100%, height: 8mm, stroke: 0.5pt + black, align(horizon + center, content)),
+))
 
 #align(center, text(size: 14pt, weight: "bold")[Answer Sheet])
 #v(2mm)
 #field([Name], 100%, content: if fill-name != "" {
-  text(size: 13pt, style: "italic", fill-name)  // handwriting stand-in for synthetic tests
+  text(size: 13pt, style: "italic", fill-name) // handwriting stand-in for synthetic tests
 })
 #v(1mm)
-#grid(columns: (1fr, 2fr), column-gutter: 6mm,
-  field([Date], 100%),
-  field([Assignment], 100%),
+#grid(
+  columns: (1fr, 2fr),
+  column-gutter: 6mm,
+  field([Date], 100%), field([Assignment], 100%),
 )
 #v(2mm)
-#align(center, text(size: 9pt)[
+#text(size: 9pt)[
   Mark *one* box per question with a bold #text(weight: "bold")[✗] or fill it
   completely. To change an answer, scribble out the old mark and mark another box.
-])
+]
 #v(3mm)
 
 #let rows-per-col = calc.ceil(questions / n-cols)
@@ -52,8 +52,10 @@
 #let answer-cell(q, letter) = box(width: box-size, height: box-size, stroke: 0.7pt + black, {
   let m = marks.at(str(q), default: "")
   let jig = calc.rem(q * 7, 5) - 2
-  let X = place(center + horizon, dx: jig * 0.15mm, dy: jig * 0.1mm,
-    rotate(jig * 3deg, text(size: 6.5mm, weight: "bold")[✗]))
+  let X = place(center + horizon, dx: jig * 0.15mm, dy: jig * 0.1mm, rotate(jig * 3deg, text(
+    size: 6.5mm,
+    weight: "bold",
+  )[✗]))
   if m.contains("~") {
     let (old, new) = m.split("~")
     if letter == old { place(center + horizon, rect(width: 5.5mm, height: 5mm, fill: black.lighten(15%))) }
@@ -65,17 +67,15 @@
 #let column-table(from, to) = table(
   columns: (auto,) + (auto,) * options,
   align: center + horizon,
-  inset: 2.2pt,
-  stroke: 0.4pt + gray,
+  stroke: 0.4pt + none,
+  row-gutter: 0.4em,
   table.header([*\#*], ..letters.map(l => [*#l*])),
-  ..range(from, to + 1).map(q =>
-    ([*#q*],) + letters.map(l => answer-cell(q, l))
-  ).flatten()
+  ..range(from, to + 1).map(q => ([*#q*],) + letters.map(l => answer-cell(q, l))).flatten()
 )
 
 #grid(
   columns: (1fr,) * n-cols,
-  column-gutter: 4mm,
+  column-gutter: 15mm,
   align: center,
   ..range(n-cols).map(c => {
     let from = c * rows-per-col + 1
