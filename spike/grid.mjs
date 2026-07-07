@@ -90,22 +90,36 @@ const boxPairs = (lines, profile) => {
   return candidates.sort((a, b) => b.size - a.size)[0]?.pairs ?? [];
 };
 
+// gradient-energy profile: box borders are sharp light↔dark transitions; flat
+// background shading (checkerboard bands) contributes nothing
 const rowProfile = Array.from({ length: H }, (_, y) => {
-  let s = 0; for (let x = 0; x < W; x++) s += 255 - px(x, y);
+  if (y < 1 || y + 1 >= H) return 0;
+  let s = 0; for (let x = 0; x < W; x++) s += Math.abs(px(x, y + 1) - px(x, y - 1));
   return s / W;
 });
 // keep the longest evenly-pitched run of row pairs — header field boxes are box-height
-// too but sit at a different pitch, so they fall off the chain
+// too but sit at a different pitch, so they fall off the chain. A single missing pair
+// (edge lost to noise/shading transitions) shows up as a double-pitch gap: bridge it
+// and interpolate the hole afterwards — the grid is uniform, so its position is exact.
 const uniformChain = (pairs) => {
   const ctr = pairs.map(([a, b]) => (a + b) / 2);
-  let best = [0, 0];
+  const stepOk = (g, gap0) => Math.abs(g - gap0) < gap0 * 0.25 || Math.abs(g - 2 * gap0) < gap0 * 0.25;
+  let best = [0, 0], bestGap = 0;
   for (let i = 0; i + 1 < pairs.length; i++) {
     const gap0 = ctr[i + 1] - ctr[i];
     let j = i + 1;
-    while (j + 1 < pairs.length && Math.abs(ctr[j + 1] - ctr[j] - gap0) < gap0 * 0.25) j++;
-    if (j - i > best[1] - best[0]) best = [i, j];
+    while (j + 1 < pairs.length && stepOk(ctr[j + 1] - ctr[j], gap0)) j++;
+    if (j - i > best[1] - best[0]) { best = [i, j]; bestGap = gap0; }
   }
-  return pairs.slice(best[0], best[1] + 1);
+  const chain = pairs.slice(best[0], best[1] + 1);
+  const out = [chain[0]];
+  for (let k = 1; k < chain.length; k++) {
+    const prev = out.at(-1), gap = (chain[k][0] + chain[k][1]) / 2 - (prev[0] + prev[1]) / 2;
+    if (Math.abs(gap - 2 * bestGap) < bestGap * 0.25)
+      out.push([Math.round(prev[0] + bestGap), Math.round(prev[1] + bestGap)]);
+    out.push(chain[k]);
+  }
+  return out;
 };
 const rowPairs = uniformChain(boxPairs(inkLines(rowProfile), rowProfile));
 if (rowPairs.length < 4) { console.error(`only ${rowPairs.length} box rows — abort`); process.exit(1); }
@@ -125,7 +139,8 @@ const B = (() => {
   return s[Math.floor(s.length / 2)];
 })();
 const colProfile = Array.from({ length: W }, (_, x) => {
-  let s = 0; for (let y = bandTop; y < bandBottom; y++) s += 255 - px(x, y);
+  if (x < 1 || x + 1 >= W) return 0;
+  let s = 0; for (let y = bandTop; y < bandBottom; y++) s += Math.abs(px(x + 1, y) - px(x - 1, y));
   return s / (bandBottom - bandTop);
 });
 const at = (x) => (x >= 0 && x < W ? colProfile[x] : 0);
