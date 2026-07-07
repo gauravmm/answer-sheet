@@ -47,14 +47,21 @@
 #v(3mm)
 
 #let rows-per-col = calc.ceil(questions / n-cols)
-#let answer-cell(q, letter) = box(width: box-size, height: box-size, stroke: 0.7pt + black,
-  if marks.at(str(q), default: none) == letter {
-    // synthetic "handwritten" X: slight per-question rotation/offset for realism
-    let jig = calc.rem(q * 7, 5) - 2
-    place(center + horizon, dx: jig * 0.15mm, dy: jig * 0.1mm,
-      rotate(jig * 3deg, text(size: 6.5mm, weight: "bold")[✗]))
-  }
-)
+// mark spec per question (test fixtures): "A" = X in A, "A*" = shade A fully,
+// "A~B" = scribble out A, X in B, "" / absent = blank
+#let answer-cell(q, letter) = box(width: box-size, height: box-size, stroke: 0.7pt + black, {
+  let m = marks.at(str(q), default: "")
+  let jig = calc.rem(q * 7, 5) - 2
+  let X = place(center + horizon, dx: jig * 0.15mm, dy: jig * 0.1mm,
+    rotate(jig * 3deg, text(size: 6.5mm, weight: "bold")[✗]))
+  if m.contains("~") {
+    let (old, new) = m.split("~")
+    if letter == old { place(center + horizon, rect(width: 5.5mm, height: 5mm, fill: black.lighten(15%))) }
+    if letter == new { X }
+  } else if m == letter + "*" {
+    place(center + horizon, rect(width: 5.8mm, height: 5.6mm, fill: black.lighten(8%)))
+  } else if m == letter { X }
+})
 #let column-table(from, to) = table(
   columns: (auto,) + (auto,) * options,
   align: center + horizon,

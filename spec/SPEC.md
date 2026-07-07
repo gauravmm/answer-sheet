@@ -31,27 +31,31 @@ Pages. We also ship the answer sheet itself, generated with Typst.
 ```
 GitHub Pages (static)
 └── SPA (Vite + TypeScript + Preact)
+    ├── classical grid reader (no ML): deskew → box-edge grid → ink-fraction marks
     ├── transformers.js (@huggingface/transformers ≥ 3.7.5)
-    │   ├── onnx-community/granite-docling-258M-ONNX   (page → DocTags)
-    │   └── Xenova/trocr-small-handwritten             (header-strip crops → text)
-    ├── DocTags parser → structured answers
+    │   └── Xenova/trocr-small-handwritten   (header-strip crops → text, ~63 MB q8)
     ├── IndexedDB: answer sets, uploaded images, extraction results
     └── fflate: ZIP export
 ```
 
+> **M0 outcome (2026-07-07): Granite-Docling was dropped.** Empirically (spike/
+> in this repo): at q8 (~318 MB) it degenerates on the full sheet (repetition
+> loop, no table structure); at IBM's fp32 demo mix (~1.16 GB) it produces
+> perfect OTSL *structure* (all 48 question numbers, 3 tables) but cannot
+> attribute the X marks to the correct column (~14/48, strong column-C bias),
+> including on high-res single-column crops. Per-cell TrOCR proved marks are
+> machine-readable, and a classical deskew + box-edge-grid + static ink-fraction
+> classifier then scored **48/48 with 0 errors in milliseconds** across ±4° skew,
+> noise, JPEG artifacts, shaded boxes, blanks, and scribbled corrections
+> (`spike/grid.mjs` is the reference implementation). The only ML the product
+> needs is handwriting OCR for the header. Total weight download: ~63 MB, not
+> 300 MB–1.16 GB; per-sheet time: seconds, not minutes.
+
 - **Inference device:** `device: "webgpu"`, automatic WASM/CPU fallback (built into
-  transformers.js). Show a warning banner on WASM — it works but is slow.
-- **Model weights:** transformers.js caches weights in the browser (Cache Storage)
-  after first download. UI shows per-file download progress.
-  - Granite-Docling **default: quantized mix (~250–300 MB)**. Known caveat: q4
-    decoders can produce repetition artifacts — if M0 shows unreliable output,
-    step the decoder up toward IBM's demo mix (embed fp16 / vision fp32 /
-    decoder fp32, ~1.16 GB), exposed as a "high-accuracy" toggle.
-  - TrOCR-small-handwritten: ~63 MB quantized. Loaded lazily, used for the
-    handwritten header strips (name, date, assignment).
-- **Invocation** (per IBM's demo): `AutoProcessor` + `AutoModelForVision2Seq`,
-  chat-template prompt "Convert this page to docling", streamed generation,
-  `max_new_tokens: 4096`.
+  transformers.js). TrOCR-small is small enough that WASM is acceptable.
+- **Model weights:** transformers.js caches weights in the browser after first
+  download; UI shows download progress. Only TrOCR-small-handwritten (~63 MB q8),
+  loaded lazily for the handwritten header strips (name, date, assignment).
 - **Deployment:** GitHub Actions workflow builds with Vite and pushes to Pages.
   Weights are never bundled — they come from the HF CDN at runtime.
 
@@ -94,28 +98,30 @@ order doesn't matter.
 
 ## 4. Recognition pipeline (per sheet)
 
-1. **Preprocess:** downscale/letterbox the upload to the model's expected input,
-   via canvas. No classical deskew/homography in v1 — the VLM tolerates modest
-   skew, and skipping it also keeps us clear of fiducial-relative-position patent
-   claims (§10).
-2. **Granite-Docling pass:** full page → DocTags stream.
-3. **Parse DocTags:**
-   - Answer grid: find the OTSL table; for each row, question number = first cell's
-     printed digits; answer = the column whose cell content indicates a mark
-     (the exact DocTags signature of a crossed/shaded cell is **the subject of the
-     feasibility spike, §11 M0** — candidates: cell text artifacts, `checkbox`
-     element tags, or missing/garbled cell content vs. empty cells).
-   - Header: text items near the top matching the printed labels give name/date/
-     assignment values if the model read them.
-4. **Header fallback:** handwritten fields (name, date, assignment) are expected
-   to fail the Granite pass — crop each strip using its printed label's DocTags
-   location tags (`<loc_*>`) and run TrOCR-small-handwritten on the crop.
-5. **Confidence flags:** any question with zero or multiple marked cells, a failed
-   name read, or an unparseable table row is flagged for human review. We do not
-   guess.
+Reference implementation: `spike/grid.mjs` (validated 48/48, see §2). Steps:
 
-Sheets process sequentially (one generation at a time), with a queue UI showing
-progress and streaming DocTags for the nerds.
+1. **Deskew:** grayscale + normalize; sweep rotation −6°..+6° in 0.25° steps on a
+   downscaled copy, keep the angle maximizing the variance of the horizontal
+   ink profile (sharpest rulings). Classical projection-profile deskew.
+2. **Grid detection:** the 7 mm answer boxes have bold black edges. In the row/
+   column ink profiles they appear as line *pairs* separated by the box size
+   (dominant gap cluster; prefer the larger cluster on ties — boxes are wider
+   than the slivers between them). Row pairs are filtered to the longest
+   evenly-pitched chain (rejects the header field boxes); column pairs cluster
+   into tables by pitch jumps (the `#` column has no boxes, so it self-skips).
+3. **Mark classification:** ink fraction (pixels < 128 after global normalize) in
+   each box interior (inset 18% past the border strokes), against a **static**
+   threshold (0.06). Exactly one marked cell → answer; zero or multiple → flagged.
+   Deliberately static — no per-sheet baselining, no adaptive reset (§10).
+   Scribbled-out corrections flag as multi-mark and are resolved in Review.
+4. **Header strips:** the name / date / assignment boxes are box-height line pairs
+   *above* the grid band (the same detector finds them; they're the rows the
+   uniform-chain filter rejects). Crop each strip and run TrOCR-small-handwritten.
+5. **Confidence flags:** any question with zero or multiple marked cells, or a
+   failed/empty name read, is flagged for human review. We do not guess.
+
+Sheets process sequentially with a queue UI; grid+marks take milliseconds, TrOCR
+a few seconds per sheet at most.
 
 ## 5. Data model
 
@@ -133,9 +139,9 @@ Sheet {
   status: "queued" | "processing" | "done" | "error",
   extraction: {
     name: string, date: string, assignment: string,
-    headerSource: "docling" | "trocr" | "manual",
+    headerSource: "trocr" | "manual",
     answers: { question: number, answer: string | null, flagged: boolean }[],
-    rawDocTags: string          // kept for debugging/re-parse
+    inkFractions?: number[][]   // kept for debugging/threshold tuning
   },
   corrections: Partial<extraction>   // human edits overlay, never mutate extraction
 }
@@ -186,12 +192,10 @@ keeps this safe.
 
 ## 9. Performance expectations
 
-- First load: app < 1 MB; model download ~300 MB (default, quantized) or 1.16 GB
-  (high-accuracy toggle), one-time per browser.
-- Per sheet on WebGPU (consumer GPU): expect tens of seconds (4096-token DocTags
-  generation). 30 sheets ≈ a coffee break, not interactive. Set expectations in
-  the UI; process in background while the teacher reviews finished sheets.
-- WASM fallback: minutes per sheet — supported, discouraged.
+- First load: app < 1 MB; TrOCR download ~63 MB, one-time per browser.
+- Per sheet: grid + marks in milliseconds; TrOCR header reads a few seconds
+  (WASM) or sub-second (WebGPU). A 30-sheet batch is interactive, not a
+  coffee break.
 
 ## 10. Patent posture
 
@@ -210,8 +214,13 @@ not legal advice.)
     crop/deskew of the whole page only, never to compute mark positions relative
     to the markers.
   - **US8,331,740 / US8,503,785** (Gravic: bubble-template self-registration;
-    per-bubble darkness baselining/thresholding): we implement neither algorithm —
-    no per-cell darkness thresholding anywhere, including any v2 fallback.
+    *dynamic* per-bubble darkness baselining with threshold reset): we implement
+    neither algorithm. Our mark classifier is a **static, fixed** ink-fraction
+    threshold with no unfilled-bubble baselining and no adaptive reset — plain
+    mark-sense ink counting, public domain since Lindquist US3,050,248. Our grid
+    registration comes from the answer boxes' own printed edges (document
+    content), the same openly-practiced approach as AMC/SDAPS (~2008), not from
+    matching a template of expected bubble positions.
   - **US9,349,064** (Intralot: fiducials with a scale-invariant filled/hollow
     area ratio): our corner marks are plain solid squares.
   - **Forum Education design patents** (GradeCam sheets): our sheet is an original
@@ -228,7 +237,8 @@ not legal advice.)
   building the app**. Granite-Docling is not a hard requirement. Run M0 on the
   quantized mix first; step precision up only if output is unreliable.
 - **M1 — Sheet:** final `answersheet.typ`, pre-rendered PDFs for common configs.
-- **M2 — Pipeline:** model loading, queue, DocTags parser, TrOCR name fallback.
+- **M2 — Pipeline:** port `spike/grid.mjs` to browser TS (canvas instead of sharp),
+  TrOCR header strips, queue integration.
 - **M3 — App:** the four screens, IndexedDB, grading, ZIP export.
 - **M4 — Ship:** GitHub Actions → Pages, README with a filled-sheet walkthrough.
 
