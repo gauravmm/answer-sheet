@@ -2,6 +2,8 @@
 //   typst compile answersheet.typ                          # 50 Q, 5 options
 //   typst compile --input questions=60 --input options=4 answersheet.typ
 // Test-fixture inputs (M0 spike): --input marks='{"1":"A","2":"C"}' --input name="Jane Doe"
+#import "@preview/tiaoma:0.3.0": qrcode
+#let app-url = "https://gauravmm.github.io/answer-sheet/"
 #let questions = int(sys.inputs.at("questions", default: "50"))
 #let options = int(sys.inputs.at("options", default: "5"))
 #let band = int(sys.inputs.at("band", default: "3")) // checkerboard block height in rows; 0 = off
@@ -20,7 +22,9 @@
   place(top + left, dx: 4mm, dy: 4mm, corner)
   place(top + right, dx: -4mm, dy: 4mm, corner)
   place(bottom + left, dx: 4mm, dy: -4mm, corner)
-  place(bottom + right, dx: -4mm, dy: -4mm, corner)
+  place(bottom + right, dx: -4mm, dy: -4mm, qrcode(app-url, width: 12mm))
+  place(bottom + right, dx: -4mm, dy: -20mm, rotate(90deg, origin: bottom + right,
+    text(size: 7pt, fill: luma(140), app-url)))
 })
 #set text(font: "DejaVu Sans", size: 10pt)
 
