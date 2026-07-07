@@ -1,0 +1,78 @@
+// Parametric multiple-choice answer sheet. Compile:
+//   typst compile answersheet.typ                          # 48 Q, 4 options
+//   typst compile --input questions=60 --input options=5 answersheet.typ
+// Test-fixture inputs (M0 spike): --input marks='{"1":"A","2":"C"}' --input name="Jane Doe"
+#let questions = int(sys.inputs.at("questions", default: "48"))
+#let options = int(sys.inputs.at("options", default: "4"))
+#let marks = json(bytes(sys.inputs.at("marks", default: "{}")))
+#let fill-name = sys.inputs.at("name", default: "")
+#assert(options >= 2 and options <= 5, message: "options must be 2..5")
+
+#let n-cols = 3
+#let letters = ("A", "B", "C", "D", "E").slice(0, options)
+#let box-size = 7mm
+#let corner = square(size: 8mm, fill: black)
+
+#set page(paper: "a4", margin: 12mm, background: {
+  // ponytail: corner squares are for humans/possible v2 cropping; software ignores them (SPEC §8)
+  place(top + left, dx: 4mm, dy: 4mm, corner)
+  place(top + right, dx: -4mm, dy: 4mm, corner)
+  place(bottom + left, dx: 4mm, dy: -4mm, corner)
+  place(bottom + right, dx: -4mm, dy: -4mm, corner)
+})
+#set text(font: "DejaVu Sans", size: 10pt)
+
+#let field(label, width, content: none) = box(width: width, inset: (y: 2pt), {
+  text(size: 8pt, label)
+  h(4pt)
+  box(width: 1fr, height: 8mm, stroke: 0.5pt + black, baseline: 6mm,
+    align(horizon + center, content))
+})
+
+#align(center, text(size: 14pt, weight: "bold")[Answer Sheet])
+#v(2mm)
+#field([Name], 100%, content: if fill-name != "" {
+  text(size: 13pt, style: "italic", fill-name)  // handwriting stand-in for synthetic tests
+})
+#v(1mm)
+#grid(columns: (1fr, 2fr), column-gutter: 6mm,
+  field([Date], 100%),
+  field([Assignment], 100%),
+)
+#v(2mm)
+#align(center, text(size: 9pt)[
+  Mark *one* box per question with a bold #text(weight: "bold")[✗] or fill it
+  completely. To change an answer, scribble out the old mark and mark another box.
+])
+#v(3mm)
+
+#let rows-per-col = calc.ceil(questions / n-cols)
+#let answer-cell(q, letter) = box(width: box-size, height: box-size, stroke: 0.7pt + black,
+  if marks.at(str(q), default: none) == letter {
+    // synthetic "handwritten" X: slight per-question rotation/offset for realism
+    let jig = calc.rem(q * 7, 5) - 2
+    place(center + horizon, dx: jig * 0.15mm, dy: jig * 0.1mm,
+      rotate(jig * 3deg, text(size: 6.5mm, weight: "bold")[✗]))
+  }
+)
+#let column-table(from, to) = table(
+  columns: (auto,) + (auto,) * options,
+  align: center + horizon,
+  inset: 2.2pt,
+  stroke: 0.4pt + gray,
+  table.header([*\#*], ..letters.map(l => [*#l*])),
+  ..range(from, to + 1).map(q =>
+    ([*#q*],) + letters.map(l => answer-cell(q, l))
+  ).flatten()
+)
+
+#grid(
+  columns: (1fr,) * n-cols,
+  column-gutter: 4mm,
+  align: center,
+  ..range(n-cols).map(c => {
+    let from = c * rows-per-col + 1
+    let to = calc.min((c + 1) * rows-per-col, questions)
+    if from <= to { column-table(from, to) } else { none }
+  })
+)
