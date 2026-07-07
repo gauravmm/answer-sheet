@@ -68,9 +68,9 @@ Layout, top to bottom:
 
 1. **Corners:** solid black squares in three corners (plain corner squares —
    publicly practiced registration marks; used in v1 only for human alignment and
-   optional cropping, see §8). The bottom-right corner is a 12 mm QR code encoding
-   the app URL, with the URL repeated as faint vertical grey text along the right
-   margin — so anyone handed a sheet can find the grader.
+   optional cropping, see §8). The bottom-right corner is a 15 mm QR code encoding
+   the app URL, with the URL repeated as faint grey text beneath it — so anyone
+   handed a sheet can find the grader.
 2. **Name:** printed label + a single wide ruled box (free handwriting, not comb
    cells — TrOCR is line-level).
 3. **Date** and **Assignment name:** two more ruled boxes on one line.
