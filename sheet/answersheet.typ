@@ -22,9 +22,12 @@
   place(top + left, dx: 4mm, dy: 4mm, corner)
   place(top + right, dx: -4mm, dy: 4mm, corner)
   place(bottom + left, dx: 4mm, dy: -4mm, corner)
-  place(bottom + right, dx: -4mm, dy: -4mm, qrcode(app-url, width: 12mm))
-  place(bottom + right, dx: -4mm, dy: -20mm, rotate(90deg, origin: bottom + right,
-    text(size: 7pt, fill: luma(140), app-url)))
+  place(bottom + right, dx: -8mm, dy: -4mm, qrcode(app-url, width: 25mm))
+  place(bottom + right, dx: -4mm, dy: -20mm, rotate(90deg, origin: bottom + right, text(
+    size: 7pt,
+    fill: luma(140),
+    app-url,
+  )))
 })
 #set text(font: "DejaVu Sans", size: 10pt)
 

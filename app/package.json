@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.2.0",
     "fflate": "^0.8.3",
     "preact": "^10.29.3"
   },

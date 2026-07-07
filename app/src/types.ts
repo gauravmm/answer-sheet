@@ -30,7 +30,8 @@ export interface Extraction {
   assignment: string;
   headerSource: HeaderSource;
   answers: ExtractionAnswer[];
-  rawDocTags: string; // kept for debugging/re-parse
+  inkFractions?: number[][]; // per-question option ink fractions, for debugging/threshold tuning
+  rawDocTags?: string; // legacy Granite field, kept optional so old records/tests still type-check
 }
 
 // Human edits overlay on top of `extraction`. Never mutate extraction itself;
