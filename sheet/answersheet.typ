@@ -3,7 +3,7 @@
 //   typst compile --input questions=60 --input options=4 answersheet.typ
 // Test-fixture inputs (M0 spike): --input marks='{"1":"A","2":"C"}' --input name="Jane Doe"
 #import "@preview/tiaoma:0.3.0": qrcode
-#let app-url = "https://gauravmm.github.io/answer-sheet/"
+#let app-url = "gauravmm.github.io/answer-sheet/"
 #let questions = int(sys.inputs.at("questions", default: "50"))
 #let options = int(sys.inputs.at("options", default: "5"))
 #let band = int(sys.inputs.at("band", default: "3")) // checkerboard block height in rows; 0 = off
@@ -19,15 +19,16 @@
 
 #set page(paper: "a4", margin: 12mm, background: {
   // ponytail: corner squares are for humans/possible v2 cropping; software ignores them (SPEC §8)
-  place(top + left, dx: 4mm, dy: 4mm, corner)
-  place(top + right, dx: -4mm, dy: 4mm, corner)
+  place(top + left, dx: 4mm, dy: 8mm, corner)
+  place(top + right, dx: -4mm, dy: 8mm, corner)
   place(bottom + left, dx: 4mm, dy: -4mm, corner)
-  place(bottom + right, dx: -8mm, dy: -4mm, qrcode(app-url, width: 25mm))
-  place(bottom + right, dx: -4mm, dy: -20mm, rotate(90deg, origin: bottom + right, text(
-    size: 7pt,
+  place(bottom + right, dx: -12mm, dy: -16mm, qrcode(app-url, width: 15mm))
+  place(bottom + right, dx: -12mm, dy: -13mm, text(
+    size: 6pt,
+    weight: "bold",
     fill: luma(140),
     app-url,
-  )))
+  ))
 })
 #set text(font: "DejaVu Sans", size: 10pt)
 
@@ -69,16 +70,16 @@
   } else if m == letter { X }
 })
 #let column-table(t, from, to) = table(
-  columns: (auto,) + (auto,) * options,
+  columns: (auto,) + (auto,) * options + (auto,),
   align: center + horizon,
   stroke: 0.4pt + color.transparentize(black, 100%),
   // spacing lives in the inset (not row-gutter) so block shading is contiguous
-  inset: (x: 5pt, y: 7pt),
+  inset: (x: 2pt, y: 7pt),
   // checkerboard: row-block parity flips per table column. Light enough to stay
   // far above the reader's ink cutoff; boxes are white-filled
   fill: (x, y) => if band > 0 and y > 0 and calc.even(calc.div-euclid(y - 1, band) + t) { luma(235) },
   table.header([*\#*], ..letters.map(l => [*#l*])),
-  ..range(from, to + 1).map(q => ([*#q*],) + letters.map(l => answer-cell(q, l))).flatten()
+  ..range(from, to + 1).map(q => ([*#q*],) + letters.map(l => answer-cell(q, l)) + ([],)).flatten()
 )
 
 #grid(
