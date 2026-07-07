@@ -66,9 +66,11 @@ and options per question (default 4, A–D, max 5).
 
 Layout, top to bottom:
 
-1. **Header row:** solid black squares in all four corners (plain corner squares —
+1. **Corners:** solid black squares in three corners (plain corner squares —
    publicly practiced registration marks; used in v1 only for human alignment and
-   optional cropping, see §8).
+   optional cropping, see §8). The bottom-right corner is a 12 mm QR code encoding
+   the app URL, with the URL repeated as faint vertical grey text along the right
+   margin — so anyone handed a sheet can find the grader.
 2. **Name:** printed label + a single wide ruled box (free handwriting, not comb
    cells — TrOCR is line-level).
 3. **Date** and **Assignment name:** two more ruled boxes on one line.
@@ -192,10 +194,10 @@ results-{setName}-{date}.zip
 
 ## 8. Registration marks
 
-Corner squares are printed on the sheet but v1 software ignores them (the VLM reads
-the raw photo). If M0 shows the model needs cleaner input, v2 may use them for
-crop/deskew — plain solid squares, detected ad hoc; see §10 for the constraint that
-keeps this safe.
+Corner squares (and the bottom-right QR code) are printed on the sheet but the
+software ignores them entirely — the grid is located from the answer boxes' own
+edges. If a future version needs cleaner input it may use the corners for
+crop/deskew; see §10 for the constraint that keeps this safe.
 
 ## 9. Performance expectations
 
