@@ -103,12 +103,19 @@ Reference implementation: `spike/grid.mjs` (validated 48/48, see §2). Steps:
 1. **Deskew:** grayscale + normalize; sweep rotation −6°..+6° in 0.25° steps on a
    downscaled copy, keep the angle maximizing the variance of the horizontal
    ink profile (sharpest rulings). Classical projection-profile deskew.
-2. **Grid detection:** the 7 mm answer boxes have bold black edges. In the row/
-   column ink profiles they appear as line *pairs* separated by the box size
-   (dominant gap cluster; prefer the larger cluster on ties — boxes are wider
-   than the slivers between them). Row pairs are filtered to the longest
-   evenly-pitched chain (rejects the header field boxes); column pairs cluster
-   into tables by pitch jumps (the `#` column has no boxes, so it self-skips).
+2. **Grid detection:** the 7 mm answer boxes have bold black edges, appearing in
+   the ink profiles as line *pairs* separated by the box size.
+   *Rows:* candidate box sizes are dominant gap clusters; winnow by longest
+   evenly-pitched chain, then darkest lines, then widest gap (framed rows and
+   gutters produce equally-pitched impostor chains; box borders are boldest and
+   boxes are wider than slivers). Filter to the longest uniform chain (drops
+   header field boxes) and drop leading rows where nearly every cell is inked
+   (a framed printed header row "# A B C D E" is not a data row).
+   *Columns:* boxes are square, so the box size is already known from the rows —
+   a box column is two profile lines exactly B apart. Matched-pair response
+   `profile[x] + profile[x+B]`, take the strongest options×tables local maxima
+   (both counts known from the answer-set config), chunk left-to-right into
+   tables. No thresholds on the column axis at all.
 3. **Mark classification:** ink fraction (pixels < 128 after global normalize) in
    each box interior (inset 18% past the border strokes), against a **static**
    threshold (0.06). Exactly one marked cell → answer; zero or multiple → flagged.

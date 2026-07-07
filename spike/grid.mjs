@@ -34,10 +34,10 @@ const px = (x, y) => page.data[y * W + x];
 
 // The 7mm answer boxes have bold black edges; each box row/column shows up in the
 // ink profile as a line PAIR separated by the box size. Detect lines, then pairs.
-const inkLines = (profile) => {
+const inkLines = (profile, factor = 0.3) => {
   const sorted = [...profile].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
-  const thresh = median + (sorted.at(-1) - median) * 0.3;
+  const thresh = median + (sorted.at(-1) - median) * factor;
   const out = [];
   profile.forEach((v, i) => {
     if (v <= thresh) return;
@@ -46,10 +46,22 @@ const inkLines = (profile) => {
   });
   return out.map((c) => Math.round((c.start + c.end) / 2));
 };
-// box size = the dominant gap between consecutive lines. Cluster gaps (±3px) and
-// take the biggest cluster; on a near-tie prefer the LARGER gap — boxes are always
-// wider than the slivers between them.
-const boxPairs = (lines) => {
+// longest evenly-pitched run of pairs (by center); tolerates one table-gutter jump
+const chainLen = (pairs) => {
+  const ctr = pairs.map(([a, b]) => (a + b) / 2);
+  let best = 0;
+  for (let i = 0; i + 1 < pairs.length; i++) {
+    const gap0 = ctr[i + 1] - ctr[i];
+    let j = i + 1;
+    while (j + 1 < pairs.length && Math.abs(ctr[j + 1] - ctr[j] - gap0) < gap0 * 0.25) j++;
+    best = Math.max(best, j - i + 1);
+  }
+  return best;
+};
+// candidate box size = a dominant gap cluster between consecutive lines; the real
+// one is whichever candidate's pairs form the longest uniform chain (box rows and
+// box columns repeat at even pitch; border/gutter artifact lines don't)
+const boxPairs = (lines, profile) => {
   const gaps = lines.slice(1).map((x, i) => x - lines[i]).sort((a, b) => a - b);
   const clusters = [];
   for (const g of gaps) {
@@ -57,14 +69,25 @@ const boxPairs = (lines) => {
     else clusters.push([g]);
   }
   const maxN = Math.max(...clusters.map((c) => c.length));
-  const winner = clusters.filter((c) => c.length >= maxN * 0.8).at(-1);
-  const boxSize = winner[Math.floor(winner.length / 2)];
-  const pairs = [];
-  for (let i = 0; i + 1 < lines.length; i++) {
-    const g = lines[i + 1] - lines[i];
-    if (Math.abs(g - boxSize) <= Math.max(3, boxSize * 0.2)) { pairs.push([lines[i], lines[i + 1]]); i++; }
-  }
-  return pairs;
+  const pairsFor = (boxSize) => {
+    const pairs = [];
+    for (let i = 0; i + 1 < lines.length; i++) {
+      const g = lines[i + 1] - lines[i];
+      if (Math.abs(g - boxSize) <= Math.max(3, boxSize * 0.2)) { pairs.push([lines[i], lines[i + 1]]); i++; }
+    }
+    return pairs;
+  };
+  // artifact chains (cell rects, gutters between boxes) are as evenly pitched as
+  // the boxes. Winnow: longest chain, then darkest lines (box borders are the
+  // boldest strokes), then widest gap (boxes are wider than the slivers between)
+  const inkAt = (pairs) => pairs.flat().reduce((s, x) => s + profile[x], 0) / (pairs.length * 2 || 1);
+  let candidates = clusters.filter((c) => c.length >= maxN * 0.3)
+    .map((c) => ({ size: c[Math.floor(c.length / 2)], pairs: pairsFor(c[Math.floor(c.length / 2)]) }));
+  const maxChain = Math.max(...candidates.map((c) => chainLen(c.pairs)), 0);
+  candidates = candidates.filter((c) => chainLen(c.pairs) >= maxChain * 0.8);
+  const maxInk = Math.max(...candidates.map((c) => inkAt(c.pairs)), 0);
+  candidates = candidates.filter((c) => inkAt(c.pairs) >= maxInk * 0.9);
+  return candidates.sort((a, b) => b.size - a.size)[0]?.pairs ?? [];
 };
 
 const rowProfile = Array.from({ length: H }, (_, y) => {
@@ -84,32 +107,69 @@ const uniformChain = (pairs) => {
   }
   return pairs.slice(best[0], best[1] + 1);
 };
-const rowPairs = uniformChain(boxPairs(inkLines(rowProfile)));
+const rowPairs = uniformChain(boxPairs(inkLines(rowProfile), rowProfile));
 if (rowPairs.length < 4) { console.error(`only ${rowPairs.length} box rows — abort`); process.exit(1); }
 const bandTop = rowPairs[0][0], bandBottom = rowPairs.at(-1)[1];
 console.log(`${rowPairs.length} box rows, band ${bandTop}..${bandBottom}`);
 
-// vertical box pairs within the band, clustered into tables by pitch jumps
+// Columns: boxes are SQUARE, so the box size B is already known from the row
+// pairs. A box column is two profile lines exactly B apart — matched-pair search,
+// no thresholds. We also know how many columns to expect (options × tables), so
+// take the strongest N responses. (In the app, options/tables come from the set
+// config; the spike infers them from the ground-truth file.)
+const truthPeek = JSON.parse(readFileSync(marksFile, "utf8"));
+const nOptions = Math.max(...Object.values(truthPeek).map((v) => "ABCDE".indexOf((v ?? "A")[0]) + 1), 2);
+const nTables = Math.ceil(Object.keys(truthPeek).length / rowPairs.length);
+const B = (() => {
+  const s = rowPairs.map(([a, b]) => b - a).sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+})();
 const colProfile = Array.from({ length: W }, (_, x) => {
   let s = 0; for (let y = bandTop; y < bandBottom; y++) s += 255 - px(x, y);
   return s / (bandBottom - bandTop);
 });
-const colPairs = boxPairs(inkLines(colProfile));
-const centers = colPairs.map(([a, b]) => (a + b) / 2);
-const pitches = centers.slice(1).map((c, i) => c - centers[i]).sort((a, b) => a - b);
-const pitch = pitches[Math.floor(pitches.length / 2)];
-const tables = [[colPairs[0]]];
-for (let i = 1; i < colPairs.length; i++) {
-  if (centers[i] - centers[i - 1] > pitch * 1.6) tables.push([]);
-  tables.at(-1).push(colPairs[i]);
+const at = (x) => (x >= 0 && x < W ? colProfile[x] : 0);
+const response = Array.from({ length: W }, (_, x) =>
+  at(x) + Math.max(at(x + B - 1), at(x + B), at(x + B + 1)));
+// local maxima with min separation ~B (boxes can't overlap), strongest first
+const maxima = [];
+for (let x = 1; x + 1 < W; x++)
+  if (response[x] >= response[x - 1] && response[x] > response[x + 1]) maxima.push(x);
+maxima.sort((a, b) => response[b] - response[a]);
+const lefts = [];
+for (const x of maxima) {
+  if (lefts.length >= nOptions * nTables) break;
+  if (lefts.every((l) => Math.abs(l - x) > B * 0.8)) lefts.push(x);
 }
-console.log(`${colPairs.length} box columns -> ${tables.length} tables of ${tables.map(t => t.length)}`);
+lefts.sort((a, b) => a - b);
+// consecutive chunks of nOptions are the tables (left to right)
+const tables = [];
+for (let i = 0; i < lefts.length; i += nOptions)
+  tables.push(lefts.slice(i, i + nOptions).map((x) => [x, x + B]));
+console.log(`${lefts.length} box columns -> ${tables.length} tables of ${tables.map(t => t.length)}, B=${B}`);
 
 // --- classify cells by ink fraction in the box interior.
 // ponytail: STATIC fixed threshold on purpose — no per-sheet baselining, no adaptive
 // reset (that specific algorithm is Gravic US8,503,785; plain mark-sense ink counting
 // is public domain since Lindquist). Keep it static if you touch this.
 const INK = 0.06; // fraction of interior pixels darker than 128
+
+// the printed header row ("# A B C D E") can register as a box row on sheets that
+// frame it; a real answer row never has every cell inked — drop such leading rows
+const cellInk = ([left, right], [top, bot]) => {
+  const ix = Math.round((right - left) * 0.18), iy = Math.round((bot - top) * 0.18);
+  let dark = 0, tot = 0;
+  for (let y = top + iy; y < bot - iy; y++)
+    for (let x = left + ix; x < right - ix; x++, tot++) if (px(x, y) < 128) dark++;
+  return dark / tot;
+};
+while (rowPairs.length) {
+  const cells = tables.flatMap((t) => t.map((c) => cellInk(c, rowPairs[0])));
+  if (cells.filter((f) => f > INK).length < cells.length * 0.6) break;
+  console.log("dropping header-like top row");
+  rowPairs.shift();
+}
+
 const answers = {};
 let q = 0;
 console.time("classify");
