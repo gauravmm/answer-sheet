@@ -227,9 +227,13 @@ for (const tcols of tables) {
         for (let x = left + ix; x < right - ix; x++, tot++) if (px(x, y) < 128) dark++;
       fracs[letters[c]] = dark / tot;
     }
+    // scribbled-out corrections fill solid (~1); a bold X is light (~0.3). A solid
+    // fill is a cancellation only when the row also has exactly one lighter X.
     const marked = Object.entries(fracs).filter(([, f]) => f > INK).map(([c]) => c);
-    answers[qn] = marked.length === 1 ? marked[0]
-      : { flag: marked, raw: Object.fromEntries(Object.entries(fracs).map(([k, v]) => [k, +v.toFixed(3)])) };
+    const light = marked.filter((c) => fracs[c] < 0.7);
+    const pick = marked.length === 1 ? marked[0] : light.length === 1 ? light[0] : null;
+    answers[qn] = pick ??
+      { flag: marked, raw: Object.fromEntries(Object.entries(fracs).map(([k, v]) => [k, +v.toFixed(3)])) };
   }
   q += rowPairs.length;
 }

@@ -128,11 +128,15 @@ Reference implementation: `spike/grid.mjs` (validated 48/48, see §2). Steps:
    each box interior (inset 18% past the border strokes), against a **static**
    threshold (0.06). Exactly one marked cell → answer; zero or multiple → flagged.
    Deliberately static — no per-sheet baselining, no adaptive reset (§10).
-   Scribbled-out corrections flag as multi-mark and are resolved in Review.
+   Scribbled-out corrections fill solid (~1.0) while a bold X is light (~0.3), so a
+   row with one light X and the rest solid resolves to the X (the fills are
+   cancellations); still-ambiguous rows flag for Review.
 4. **Header strips:** the name / date / assignment boxes are box-height line pairs
    *above* the grid band (the same detector finds them; they're the rows the
-   uniform-chain filter rejects). Date/assignment split at the layout's fixed
-   0.38·W. Each strip is trimmed to its ink bounding box within the grid's
+   uniform-chain filter rejects). The two field boxes sit directly above the grid,
+   so we anchor to the *last two* pairs (Name, then Date+Assignment) — stray pairs
+   from title/label edges land higher and would otherwise shift every field down a
+   row. Date/assignment split at the layout's fixed 0.38·W. Each strip is trimmed to its ink bounding box within the grid's
    horizontal extent (box borders — full-height dark runs — don't count; no ink
    means a blank field, skip OCR: TrOCR hallucinates on blank or mostly-blank
    strips). Crops are taken from the full-resolution rotated image, grayscaled

@@ -4,6 +4,7 @@
 // sharp; @huggingface/transformers replaces the node TrOCR call.
 import { pipeline } from "@huggingface/transformers";
 import type { AnswerSet, Extraction, ExtractionAnswer } from "./types";
+import { INK, resolveMark } from "./marks";
 
 const MAX_EDGE = 1600; // downscale photos (4000px+) before processing; spike ran at ~1240px
 
@@ -319,8 +320,6 @@ function crop(src: OffscreenCanvas, left: number, top: number, right: number, bo
 
 // ---------------------------------------------------------------------- pipeline
 
-const INK = 0.06; // fraction of interior pixels darker than 128
-
 export async function processSheet(
   image: Blob,
   set: AnswerSet,
@@ -467,14 +466,11 @@ export async function processSheet(
       // the last table may be short — skip the phantom trailing row(s)
       if (qn > set.questionCount) continue;
       const fracs = tcols.map((c) => cellInk(c, rowPairs[r]));
-      const marked: number[] = [];
-      fracs.forEach((f, c) => {
-        if (f > INK) marked.push(c);
-      });
+      const pick = resolveMark(fracs); // handles scribbled-out corrections
       answers.push({
         question: qn,
-        answer: marked.length === 1 ? letters[marked[0]] : null,
-        flagged: marked.length !== 1,
+        answer: pick === null ? null : letters[pick],
+        flagged: pick === null,
       });
       inkFractions[qn - 1] = fracs.map((f) => +f.toFixed(3));
     }
@@ -531,12 +527,15 @@ export async function processSheet(
       const [top, bot] = pair;
       const span = inkTrim(left, right, top, bot);
       if (!span) return "";
+      // inset past the box's top/bottom border strokes — TrOCR otherwise reads them
+      // as trailing junk ("Manek ___", "Test 1 0", a leading "1" on the date)
+      const vin = Math.round((bot - top) * 0.15);
       const strip = crop(
         fullRotated,
         Math.round(span[0] * fx),
-        Math.round(top * fy),
+        Math.round((top + vin) * fy),
         Math.round(span[1] * fx),
-        Math.round(bot * fy),
+        Math.round((bot - vin) * fy),
       );
       // grayscale + per-strip contrast stretch: TrOCR is unreliable on the raw
       // low-contrast color photo
@@ -550,11 +549,17 @@ export async function processSheet(
       ctxOf(strip).putImageData(img, 0, 0);
       return readStrip(ocr, strip);
     };
-    if (headerPairs[0]) name = await readField(0, W, headerPairs[0]);
-    if (headerPairs[1]) {
+    // The two genuine field boxes (Name, then Date+Assignment) sit directly above
+    // the grid; stray box-height pairs from title/label stroke edges land higher
+    // up, so anchor to the LAST two pairs, not the first — otherwise a spurious
+    // pair shifts every field down one row (Name reads into Date, etc.).
+    const nameRow = headerPairs.at(-2);
+    const dateRow = headerPairs.at(-1);
+    if (nameRow) name = await readField(0, W, nameRow);
+    if (dateRow) {
       const mid = Math.round(W * 0.38); // 1fr date : 2fr assignment
-      date = await readField(0, mid, headerPairs[1]);
-      assignment = await readField(mid, W, headerPairs[1]);
+      date = await readField(0, mid, dateRow);
+      assignment = await readField(mid, W, dateRow);
     }
   } catch (err) {
     // TrOCR failed entirely — leave header blank (Review lets the teacher fix it)
