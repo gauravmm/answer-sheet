@@ -37,7 +37,9 @@ const px = (x, y) => page.data[y * W + x];
 const inkLines = (profile, factor = 0.3) => {
   const sorted = [...profile].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
-  const thresh = median + (sorted.at(-1) - median) * factor;
+  // p98, not max: the photo border (dark table edge) is a huge outlier spike a few
+  // rows wide that would inflate the threshold past the real (fainter) box lines
+  const thresh = median + (sorted[Math.floor(sorted.length * 0.98)] - median) * factor;
   const out = [];
   profile.forEach((v, i) => {
     if (v <= thresh) return;
@@ -146,22 +148,42 @@ const colProfile = Array.from({ length: W }, (_, x) => {
 const at = (x) => (x >= 0 && x < W ? colProfile[x] : 0);
 const response = Array.from({ length: W }, (_, x) =>
   at(x) + Math.max(at(x + B - 1), at(x + B), at(x + B + 1)));
-// local maxima with min separation ~B (boxes can't overlap), strongest first
+// local maxima with min separation ~B (boxes can't overlap)
 const maxima = [];
 for (let x = 1; x + 1 < W; x++)
   if (response[x] >= response[x - 1] && response[x] > response[x + 1]) maxima.push(x);
 maxima.sort((a, b) => response[b] - response[a]);
-const lefts = [];
-for (const x of maxima) {
-  if (lefts.length >= nOptions * nTables) break;
-  if (lefts.every((l) => Math.abs(l - x) > B * 0.8)) lefts.push(x);
+const peaks = [];
+for (const x of maxima) if (peaks.every((l) => Math.abs(l - x) > B * 0.8)) peaks.push(x);
+peaks.sort((a, b) => a - b);
+// Answer columns within a table repeat at one even pitch; the printed question-number
+// column, box right edges, and handwriting don't stay on that pitch. Group peaks into
+// evenly-pitched chains, then take each chain's strongest window of nOptions consecutive
+// members (the digit column is weaker than real box columns, so it loses the window).
+// ponytail: no hole-bridging across a missing column peak — a table that splits fails
+// the table-count check below; bridge like the row chain does if that ever happens.
+const pgaps = peaks.slice(1).map((x, i) => x - peaks[i]).filter((g) => g >= B && g <= B * 1.7).sort((a, b) => a - b);
+const pitch = pgaps[Math.floor(pgaps.length / 2)] ?? B;
+const chains = [[peaks[0]]];
+for (let i = 1; i < peaks.length; i++) {
+  const c = chains.at(-1);
+  if (Math.abs(peaks[i] - c.at(-1) - pitch) <= pitch * 0.15) c.push(peaks[i]);
+  else chains.push([peaks[i]]);
 }
-lefts.sort((a, b) => a - b);
-// consecutive chunks of nOptions are the tables (left to right)
-const tables = [];
-for (let i = 0; i < lefts.length; i += nOptions)
-  tables.push(lefts.slice(i, i + nOptions).map((x) => [x, x + B]));
-console.log(`${lefts.length} box columns -> ${tables.length} tables of ${tables.map(t => t.length)}, B=${B}`);
+const windows = chains.filter((c) => c.length >= nOptions).map((c) => {
+  let bestW = null, bestS = -1;
+  for (let i = 0; i + nOptions <= c.length; i++) {
+    const w = c.slice(i, i + nOptions);
+    const s = w.reduce((t, x) => t + response[x], 0);
+    if (s > bestS) { bestS = s; bestW = w; }
+  }
+  return { w: bestW, s: bestS };
+});
+const tables = windows.sort((a, b) => b.s - a.s).slice(0, nTables)
+  .map((t) => t.w).sort((a, b) => a[0] - b[0])
+  .map((w) => w.map((x) => [x, x + B]));
+console.log(`${windows.length} column chains -> ${tables.length} tables of ${tables.map(t => t.length)}, B=${B}, pitch=${pitch}`);
+if (tables.length < nTables) { console.error(`only ${tables.length} tables — abort`); process.exit(1); }
 
 // --- classify cells by ink fraction in the box interior.
 // ponytail: STATIC fixed threshold on purpose — no per-sheet baselining, no adaptive

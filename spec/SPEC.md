@@ -51,8 +51,9 @@ GitHub Pages (static)
 > needs is handwriting OCR for the header. Total weight download: ~63 MB, not
 > 300 MB–1.16 GB; per-sheet time: seconds, not minutes.
 
-- **Inference device:** `device: "webgpu"`, automatic WASM/CPU fallback (built into
-  transformers.js). TrOCR-small is small enough that WASM is acceptable.
+- **Inference device:** `device: "wasm"`, on purpose. WebGPU + q8 hallucinates on
+  this model (same crop: WASM "Gaurav Manek", WebGPU "Galloway. Mc ( Kenneth").
+  Three small strips per sheet — CPU is fine.
 - **Model weights:** transformers.js caches weights in the browser after first
   download; UI shows download progress. Only TrOCR-small-handwritten (~63 MB q8),
   loaded lazily for the handwritten header strips (name, date, assignment).
@@ -115,9 +116,14 @@ Reference implementation: `spike/grid.mjs` (validated 48/48, see §2). Steps:
    (a framed printed header row "# A B C D E" is not a data row).
    *Columns:* boxes are square, so the box size is already known from the rows —
    a box column is two profile lines exactly B apart. Matched-pair response
-   `profile[x] + profile[x+B]`, take the strongest options×tables local maxima
-   (both counts known from the answer-set config), chunk left-to-right into
-   tables. No thresholds on the column axis at all.
+   `profile[x] + profile[x+B]` over local maxima; group the peaks into
+   evenly-pitched chains and take each chain's strongest window of `options`
+   consecutive members (the printed question-number column rides a chain but is
+   weaker than real box columns, so it loses the window; taking the N strongest
+   peaks globally instead misassigns tables on real photos). Chains are the
+   tables, left to right. Line thresholds use the 98th percentile, not the max —
+   the photo border (dark table edge) is an outlier spike that would drown the
+   fainter box lines.
 3. **Mark classification:** ink fraction (pixels < 128 after global normalize) in
    each box interior (inset 18% past the border strokes), against a **static**
    threshold (0.06). Exactly one marked cell → answer; zero or multiple → flagged.
@@ -125,7 +131,12 @@ Reference implementation: `spike/grid.mjs` (validated 48/48, see §2). Steps:
    Scribbled-out corrections flag as multi-mark and are resolved in Review.
 4. **Header strips:** the name / date / assignment boxes are box-height line pairs
    *above* the grid band (the same detector finds them; they're the rows the
-   uniform-chain filter rejects). Crop each strip and run TrOCR-small-handwritten.
+   uniform-chain filter rejects). Date/assignment split at the layout's fixed
+   0.38·W. Each strip is trimmed to its ink bounding box within the grid's
+   horizontal extent (box borders — full-height dark runs — don't count; no ink
+   means a blank field, skip OCR: TrOCR hallucinates on blank or mostly-blank
+   strips). Crops are taken from the full-resolution rotated image, grayscaled
+   and contrast-stretched per strip, then run through TrOCR-small-handwritten.
 5. **Confidence flags:** any question with zero or multiple marked cells, or a
    failed/empty name read, is flagged for human review. We do not guess.
 

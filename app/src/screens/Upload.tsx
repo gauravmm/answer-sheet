@@ -136,7 +136,7 @@ export function Upload({ setId }: { setId?: string }) {
 
       <div class="toolbar">
         <button onClick={runQueue} disabled={processing || queuedCount === 0}>
-          {processing ? "Processing&hellip;" : `Process ${queuedCount} queued sheet(s)`}
+          {processing ? "Processing…" : `Process ${queuedCount} queued sheet(s)`}
         </button>
       </div>
 

@@ -15,15 +15,20 @@ function ctxOf(cv: OffscreenCanvas): OffscreenCanvasRenderingContext2D {
   return cv.getContext("2d", { willReadFrequently: true }) as OffscreenCanvasRenderingContext2D;
 }
 
-async function decode(blob: Blob): Promise<OffscreenCanvas> {
+// full-res canvas for header OCR crops + a MAX_EDGE downscale for grid detection
+async function decode(blob: Blob): Promise<{ base: OffscreenCanvas; full: OffscreenCanvas }> {
   const bmp = await createImageBitmap(blob);
-  const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
-  const w = Math.round(bmp.width * scale);
-  const h = Math.round(bmp.height * scale);
-  const cv = new OffscreenCanvas(w, h);
-  ctxOf(cv).drawImage(bmp, 0, 0, w, h);
+  const full = new OffscreenCanvas(bmp.width, bmp.height);
+  ctxOf(full).drawImage(bmp, 0, 0);
   bmp.close();
-  return cv;
+  const scale = Math.min(1, MAX_EDGE / Math.max(full.width, full.height));
+  const w = Math.round(full.width * scale);
+  const h = Math.round(full.height * scale);
+  const cv = new OffscreenCanvas(w, h);
+  const ctx = ctxOf(cv);
+  ctx.imageSmoothingQuality = "high"; // default low-quality downscale blurs box edges
+  ctx.drawImage(full, 0, 0, w, h);
+  return { base: cv, full };
 }
 
 // rotate a canvas by `deg`, expanding the frame to fit and filling with white —
@@ -137,7 +142,9 @@ function deskew(base: OffscreenCanvas): number {
 function inkLines(profile: number[], factor = 0.3): number[] {
   const sorted = [...profile].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
-  const thresh = median + (sorted[sorted.length - 1] - median) * factor;
+  // p98, not max: the photo border (dark table edge) is a huge outlier spike a few
+  // rows wide that would inflate the threshold past the real (fainter) box lines
+  const thresh = median + (sorted[Math.floor(sorted.length * 0.98)] - median) * factor;
   const out: { start: number; end: number }[] = [];
   profile.forEach((v, i) => {
     if (v <= thresh) return;
@@ -271,38 +278,20 @@ function colProfileOf(g: Uint8Array, W: number, top: number, bot: number): numbe
 type Ocr = (input: unknown, opts?: unknown) => Promise<any>;
 let ocrPromise: Promise<Ocr> | null = null;
 
-async function webgpuAvailable(): Promise<boolean> {
-  try {
-    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
-    return !!gpu && !!(await gpu.requestAdapter());
-  } catch {
-    return false;
-  }
-}
-
-async function loadOcr(onProgress: (msg: string) => void): Promise<Ocr> {
+function loadOcr(onProgress: (msg: string) => void): Promise<Ocr> {
   const progress_callback = (p: { status?: string; file?: string; progress?: number }) => {
     if (p.status === "progress" && p.file) {
       onProgress(`Downloading TrOCR model… ${p.file} ${Math.round(p.progress ?? 0)}%`);
     }
   };
-  const build = (device?: "webgpu") =>
-    pipeline("image-to-text", "Xenova/trocr-small-handwritten", {
-      dtype: "q8",
-      ...(device ? { device } : {}),
-      progress_callback,
-    }) as unknown as Promise<Ocr>;
-  // Only ask for WebGPU when an adapter really exists — a failed webgpu init
-  // poisons a later WASM retry in the same session ("no available backend found").
-  if (await webgpuAvailable()) {
-    try {
-      return await build("webgpu");
-    } catch (e) {
-      console.warn("[trocr] webgpu load failed, falling back to WASM:", e);
-      onProgress("WebGPU unavailable — loading TrOCR on WASM…");
-    }
-  }
-  return build();
+  // WASM on purpose (browser auto-picks webgpu otherwise): webgpu + q8 hallucinates on
+  // this model ("Gaurav Manek" → "Galloway. Mc ( Kenneth" on the same crop). Three small
+  // strips per sheet — CPU is fine.
+  return pipeline("image-to-text", "Xenova/trocr-small-handwritten", {
+    dtype: "q8",
+    device: "wasm",
+    progress_callback,
+  }) as unknown as Promise<Ocr>;
 }
 
 function getOcr(onProgress: (msg: string) => void): Promise<Ocr> {
@@ -338,7 +327,7 @@ export async function processSheet(
   onProgress: (msg: string) => void,
 ): Promise<Extraction> {
   onProgress("Decoding image…");
-  const base = await decode(image);
+  const { base, full } = await decode(image);
 
   onProgress("Deskewing…");
   const angle = deskew(base);
@@ -376,27 +365,59 @@ export async function processSheet(
   const at = (x: number) => (x >= 0 && x < W ? colProfile[x] : 0);
   const response = Array.from({ length: W }, (_, x) =>
     at(x) + Math.max(at(x + B - 1), at(x + B), at(x + B + 1)));
-  // local maxima with min separation ~B (boxes can't overlap), strongest first
+  // local maxima with min separation ~B (boxes can't overlap)
   const maxima: number[] = [];
   for (let x = 1; x + 1 < W; x++)
     if (response[x] >= response[x - 1] && response[x] > response[x + 1]) maxima.push(x);
   maxima.sort((a, b) => response[b] - response[a]);
-  const lefts: number[] = [];
-  for (const x of maxima) {
-    if (lefts.length >= nOptions * nTables) break;
-    if (lefts.every((l) => Math.abs(l - x) > B * 0.8)) lefts.push(x);
+  const peaks: number[] = [];
+  for (const x of maxima) if (peaks.every((l) => Math.abs(l - x) > B * 0.8)) peaks.push(x);
+  peaks.sort((a, b) => a - b);
+  // Answer columns within a table repeat at one even pitch; the printed question-number
+  // column, box right edges, and handwriting don't stay on that pitch. Group peaks into
+  // evenly-pitched chains, then take each chain's strongest window of nOptions consecutive
+  // members (the digit column is weaker than real box columns, so it loses the window).
+  // ponytail: no hole-bridging across a missing column peak — a table that splits fails
+  // the table-count check below; bridge like the row chain does if that ever happens.
+  const pgaps = peaks
+    .slice(1)
+    .map((x, i) => x - peaks[i])
+    .filter((g) => g >= B && g <= B * 1.7)
+    .sort((a, b) => a - b);
+  const pitch = pgaps[Math.floor(pgaps.length / 2)] ?? B;
+  const chains: number[][] = [[peaks[0]]];
+  for (let i = 1; i < peaks.length; i++) {
+    const c = chains[chains.length - 1];
+    if (Math.abs(peaks[i] - c[c.length - 1] - pitch) <= pitch * 0.15) c.push(peaks[i]);
+    else chains.push([peaks[i]]);
   }
-  lefts.sort((a, b) => a - b);
-  if (lefts.length < nOptions * nTables) {
+  const windows = chains
+    .filter((c) => c.length >= nOptions)
+    .map((c) => {
+      let bestW = c.slice(0, nOptions);
+      let bestS = -1;
+      for (let i = 0; i + nOptions <= c.length; i++) {
+        const w = c.slice(i, i + nOptions);
+        const s = w.reduce((t, x) => t + response[x], 0);
+        if (s > bestS) {
+          bestS = s;
+          bestW = w;
+        }
+      }
+      return { w: bestW, s: bestS };
+    });
+  if (windows.length < nTables) {
     throw new Error(
-      `Grid detection failed: found ${lefts.length} box columns, ` +
-        `expected ${nOptions * nTables} (${nTables} tables × ${nOptions} options)`,
+      `Grid detection failed: found ${windows.length} column chains, ` +
+        `expected ${nTables} tables of ${nOptions} options`,
     );
   }
-  // consecutive chunks of nOptions are the tables (left to right)
-  const tables: Pair[][] = [];
-  for (let i = 0; i < lefts.length; i += nOptions)
-    tables.push(lefts.slice(i, i + nOptions).map((x) => [x, x + B]));
+  const tables: Pair[][] = windows
+    .sort((a, b) => b.s - a.s)
+    .slice(0, nTables)
+    .map((t) => t.w)
+    .sort((a, b) => a[0] - b[0])
+    .map((w) => w.map((x) => [x, x + B] as Pair));
 
   // classify cells by ink fraction in the box interior.
   // ponytail: STATIC fixed threshold on purpose — no per-sheet baselining, no adaptive
@@ -461,10 +482,38 @@ export async function processSheet(
   }
 
   // header strips: the box-height line pairs above the grid band. Expect two —
-  // name (row 1, one wide box) and date + assignment (row 2, two boxes).
+  // name (row 1, one wide box) and date + assignment (row 2, 1fr:2fr split per the
+  // sheet layout). TrOCR hallucinates on wide mostly-blank strips and on the low-
+  // contrast color photo, so: OCR the normalised-gray page, and trim each strip to
+  // its handwriting bounding box first — no ink means a genuinely blank field.
   const headerPairs = allRowPairs
     .filter(([a, b]) => (a + b) / 2 < bandTop)
     .sort((p1, p2) => p1[0] - p2[0]);
+
+  // content extent of the sheet — junk outside it (photo edges, wood grain) must
+  // not count as ink
+  const gridLeft = tables[0][0][0];
+  const gridRight = tables[tables.length - 1][nOptions - 1][1];
+
+  // ink bounding box of a strip: columns with a few dark pixels, excluding
+  // full-height runs (those are the printed box borders). null = blank field.
+  const inkTrim = (left: number, right: number, top: number, bot: number): Pair | null => {
+    const iy = Math.round((bot - top) * 0.15);
+    const h = bot - top - 2 * iy;
+    let lo = -1;
+    let hi = -1;
+    for (let x = Math.max(left, gridLeft); x < Math.min(right, gridRight); x++) {
+      let dark = 0;
+      for (let y = top + iy; y < bot - iy; y++) if (px(x, y) < 128) dark++;
+      if (dark >= 3 && dark <= h * 0.7) {
+        if (lo < 0) lo = x;
+        hi = x;
+      }
+    }
+    if (lo < 0 || hi - lo < (bot - top) / 3) return null;
+    const pad = Math.round((bot - top) / 2);
+    return [Math.max(left, lo - pad), Math.min(right, hi + pad)];
+  };
 
   let name = "";
   let date = "";
@@ -473,28 +522,39 @@ export async function processSheet(
     onProgress("Loading handwriting model…");
     const ocr = await getOcr(onProgress);
     onProgress("Reading header (TrOCR)…");
-    if (headerPairs[0]) {
-      // name: one wide box spanning (nearly) the full width. The handwriting inside
-      // defeats box-edge detection, so just crop the whole band width.
-      const [top, bot] = headerPairs[0];
-      name = await readStrip(ocr, crop(rotated, 0, top, W, bot));
-    }
-    if (headerPairs[1]) {
-      // date + assignment: split by vertical ink-edge detection within the band
-      const [top, bot] = headerPairs[1];
-      const bandProfile = colProfileOf(page, W, top, bot);
-      let boxes = boxPairs(inkLines(bandProfile), bandProfile);
-      // keep the two widest box pairs, ordered left-to-right
-      boxes = boxes.sort((x, y) => y[1] - y[0] - (x[1] - x[0])).slice(0, 2).sort((x, y) => x[0] - y[0]);
-      if (boxes.length === 2) {
-        date = await readStrip(ocr, crop(rotated, boxes[0][0], top, boxes[0][1], bot));
-        assignment = await readStrip(ocr, crop(rotated, boxes[1][0], top, boxes[1][1], bot));
-      } else {
-        // fallback: 1fr : 2fr split of the band width
-        const mid = Math.round(W * 0.38);
-        date = await readStrip(ocr, crop(rotated, 0, top, mid, bot));
-        assignment = await readStrip(ocr, crop(rotated, mid, top, W, bot));
+    // crops come from the FULL-resolution rotated image: at MAX_EDGE the ~40px-tall
+    // strips sit on the model's decision boundary and it hallucinates on some of them
+    const fullRotated = rotate(full, angle);
+    const fx = fullRotated.width / W;
+    const fy = fullRotated.height / H;
+    const readField = async (left: number, right: number, pair: Pair): Promise<string> => {
+      const [top, bot] = pair;
+      const span = inkTrim(left, right, top, bot);
+      if (!span) return "";
+      const strip = crop(
+        fullRotated,
+        Math.round(span[0] * fx),
+        Math.round(top * fy),
+        Math.round(span[1] * fx),
+        Math.round(bot * fy),
+      );
+      // grayscale + per-strip contrast stretch: TrOCR is unreliable on the raw
+      // low-contrast color photo
+      const g = toGray(strip);
+      normalise(g);
+      const img = new ImageData(strip.width, strip.height);
+      for (let i = 0; i < g.length; i++) {
+        img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = g[i];
+        img.data[i * 4 + 3] = 255;
       }
+      ctxOf(strip).putImageData(img, 0, 0);
+      return readStrip(ocr, strip);
+    };
+    if (headerPairs[0]) name = await readField(0, W, headerPairs[0]);
+    if (headerPairs[1]) {
+      const mid = Math.round(W * 0.38); // 1fr date : 2fr assignment
+      date = await readField(0, mid, headerPairs[1]);
+      assignment = await readField(mid, W, headerPairs[1]);
     }
   } catch (err) {
     // TrOCR failed entirely — leave header blank (Review lets the teacher fix it)
